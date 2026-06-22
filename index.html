@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🏃 极速奔跑者 - Runner Game</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: #1a1a2e;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .game-wrapper {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .game-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 800px;
+      padding: 0 4px;
+    }
+
+    .score-box {
+      background: #16213e;
+      border: 2px solid #0f3460;
+      border-radius: 12px;
+      padding: 10px 24px;
+      color: #e94560;
+      font-size: 22px;
+      font-weight: bold;
+      letter-spacing: 2px;
+    }
+
+    .high-score-box {
+      background: #16213e;
+      border: 2px solid #533483;
+      border-radius: 12px;
+      padding: 10px 24px;
+      color: #c084fc;
+      font-size: 18px;
+      font-weight: bold;
+      letter-spacing: 1px;
+    }
+
+    canvas {
+      border: 3px solid #0f3460;
+      border-radius: 16px;
+      background: #87CEEB;
+      box-shadow: 0 0 40px rgba(233, 69, 96, 0.15), 0 20px 60px rgba(0, 0, 0, 0.5);
+      cursor: pointer;
+    }
+
+    .hint {
+      color: #7f8fa6;
+      font-size: 14px;
+      letter-spacing: 1px;
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 0.5; }
+      50% { opacity: 1; }
+    }
+
+    .info-bar {
+      display: flex;
+      gap: 20px;
+      color: #7f8fa6;
+      font-size: 13px;
+    }
+
+    .info-bar span {
+      background: #16213e;
+      border-radius: 8px;
+      padding: 6px 14px;
+      border: 1px solid #0f3460;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrapper">
+    <div class="game-header">
+      <div class="score-box">🏆 <span id="score">0</span></div>
+      <div class="high-score-box">⭐ 最佳 <span id="highScore">0</span></div>
+    </div>
+    <canvas id="game" width="800" height="300"></canvas>
+    <div class="hint" id="hint">按 空格键 或 点击屏幕 跳跃 🎮</div>
+    <div class="info-bar">
+      <span>⬆️ 空格 / 点击 = 跳跃</span>
+      <span>🔄 R = 重新开始</span>
+      <span>⏸️ P = 暂停</span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('game');
+      const ctx = canvas.getContext('2d');
+      const scoreEl = document.getElementById('score');
+      const highScoreEl = document.getElementById('highScore');
+      const hintEl = document.getElementById('hint');
+
+      // ── 游戏常量 ──
+      const GROUND_Y = 255;
+      const GRAVITY = 0.6;
+      const INITIAL_SPEED = 5;
+      const MAX_SPEED = 13;
+
+      // ── 游戏状态 ──
+      let gameState = 'waiting'; // waiting | playing | paused | over
+      let score = 0;
+      let highScore = parseInt(localStorage.getItem('runnerHighScore')) || 0;
+      let speed = INITIAL_SPEED;
+      let frame = 0;
+
+      // ── 玩家 ──
+      const player = {
+        x: 100,
+        y: GROUND_Y,
+        width: 36,
+        height: 44,
+        vy: 0,
+        isJumping: false,
+        runFrame: 0,
+      };
+
+      // ── 障碍物 ──
+      let obstacles = [];
+      const OBSTACLE_TYPES = [
+        { name: 'cactus_small', width: 18, height: 36, color: '#2d8a4e' },
+        { name: 'cactus_tall', width: 20, height: 48, color: '#1e6b3a' },
+        { name: 'rock', width: 26, height: 22, color: '#7f8c8d' },
+        { name: 'bird', width: 30, height: 24, color: '#e74c3c', flying: true },
+      ];
+
+      // ── 云 ──
+      let clouds = [];
+
+      // ── 粒子效果 ──
+      let particles = [];
+
+      // ── 地面偏移（滚动效果） ──
+      let groundOffset = 0;
+
+      // ── 昼夜循环 ──
+      let dayTime = 0; // 0-1, 用于背景颜色渐变
+
+      // ── 音频上下文 ──
+      let audioCtx = null;
+      function getAudioContext() {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        return audioCtx;
+      }
+
+      function playBeep(freq, duration, type = 'square', vol = 0.06) {
+        try {
+          const ctx = getAudioContext();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, ctx.currentTime);
+          gain.gain.setValueAtTime(vol, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime);
+          osc.stop(ctx.currentTime + duration);
+        } catch (e) { /* 静默处理音频错误 */ }
+      }
+
+      function sfxJump() {
+        playBeep(600, 0.12, 'square', 0.05);
+        setTimeout(() => playBeep(900, 0.08, 'square', 0.04), 50);
+      }
+
+      function sfxScore() {
+        playBeep(880, 0.1, 'sine', 0.07);
+      }
+
+      function sfxHit() {
+        playBeep(100, 0.25, 'sawtooth', 0.1);
+        setTimeout(() => playBeep(70, 0.3, 'sawtooth', 0.08), 100);
+      }
+
+      // ── 初始化 ──
+      function initGame() {
+        player.y = GROUND_Y;
+        player.vy = 0;
+        player.isJumping = false;
+        player.runFrame = 0;
+        obstacles = [];
+        clouds = [];
+        particles = [];
+        speed = INITIAL_SPEED;
+        groundOffset = 0;
+        dayTime = 0;
+
+        // 生成初始云朵
+        for (let i = 0; i < 6; i++) {
+          clouds.push({
+            x: Math.random() * 900,
+            y: 20 + Math.random() * 100,
+            width: 50 + Math.random() * 80,
+            height: 20 + Math.random() * 20,
+            speed: 0.5 + Math.random() * 1.5,
+          });
+        }
+      }
+
+      function spawnObstacle() {
+        // 根据速度调整障碍物间距
+        const minGap = Math.max(60, 180 - speed * 10);
+        const gap = minGap + Math.random() * 120;
+
+        // 保证最后一个障碍物之后有足够空间
+        const lastX = obstacles.length > 0
+          ? obstacles[obstacles.length - 1].x
+          : canvas.width + gap;
+
+        const nextX = lastX + gap;
+
+        // 随机选择类型
+        const typeIndex = Math.floor(Math.random() * OBSTACLE_TYPES.length);
+        const type = OBSTACLE_TYPES[typeIndex];
+
+        const obs = {
+          x: nextX,
+          y: type.flying ? GROUND_Y - 40 - Math.random() * 60 : GROUND_Y,
+          width: type.width,
+          height: type.height,
+          color: type.color,
+          name: type.name,
+          flying: type.flying || false,
+          passed: false,
+        };
+
+        obstacles.push(obs);
+
+        // 清理屏幕外的障碍物
+        obstacles = obstacles.filter(o => o.x > -60);
+      }
+
+      // ── 更新逻辑 ──
+      function update() {
+        if (gameState !== 'playing') return;
+
+        frame++;
+        dayTime = (dayTime + 0.0001) % 1;
+
+        // 更新速度（逐渐加速）
+        if (frame % 300 === 0 && speed < MAX_SPEED) {
+          speed += 0.3;
+        }
+
+        // 玩家物理
+        if (player.isJumping) {
+          player.vy += GRAVITY;
+          player.y += player.vy;
+
+          if (player.y >= GROUND_Y) {
+            player.y = GROUND_Y;
+            player.vy = 0;
+            player.isJumping = false;
+          }
+        }
+
+        // 跑步动画帧
+        if (!player.isJumping && frame % 6 === 0) {
+          player.runFrame = (player.runFrame + 1) % 4;
+        }
+
+        // 地面滚动
+        groundOffset = (groundOffset + speed) % 40;
+
+        // 移动障碍物
+        for (const obs of obstacles) {
+          obs.x -= speed;
+
+          // 检测通过
+          if (!obs.passed && obs.x + obs.width < player.x) {
+            obs.passed = true;
+            score += 10;
+            sfxScore();
+            updateScoreDisplay();
+          }
+        }
+
+        // 清理 + 生成
+        obstacles = obstacles.filter(o => o.x > -60);
+        if (obstacles.length === 0 || obstacles[obstacles.length - 1].x < canvas.width - 200) {
+          spawnObstacle();
+        }
+
+        // 确保始终有障碍物
+        if (obstacles.length === 0) {
+          spawnObstacle();
+        }
+
+        // 移动云朵
+        for (const cloud of clouds) {
+          cloud.x -= cloud.speed;
+          if (cloud.x < -100) {
+            cloud.x = canvas.width + Math.random() * 100;
+            cloud.y = 20 + Math.random() * 100;
+          }
+        }
+
+        // 更新粒子
+        particles = particles.filter(p => {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.1;
+          p.life -= 0.02;
+          return p.life > 0;
+        });
+
+        // 碰撞检测
+        for (const obs of obstacles) {
+          if (checkCollision(player, obs)) {
+            gameOver();
+            return;
+          }
+        }
+      }
+
+      function checkCollision(p, o) {
+        const margin = 6;
+        const px = p.x + margin;
+        const py = p.y - p.height + margin;
+        const pw = p.width - margin * 2;
+        const ph = p.height - margin * 2;
+
+        const ox = o.x + margin;
+        const oy = o.y - o.height + margin;
+        const ow = o.width - margin * 2;
+        const oh = o.height - margin * 2;
+
+        return (
+          px < ox + ow &&
+          px + pw > ox &&
+          py < oy + oh &&
+          py + ph > oy
+        );
+      }
+
+      function gameOver() {
+        gameState = 'over';
+        sfxHit();
+        hintEl.textContent = '游戏结束！按 R 或点击重新开始 💥';
+        hintEl.style.color = '#e94560';
+
+        // 爆炸粒子
+        for (let i = 0; i < 30; i++) {
+          const angle = (Math.PI * 2 * i) / 30;
+          const force = 2 + Math.random() * 5;
+          particles.push({
+            x: player.x + player.width / 2,
+            y: player.y - player.height / 2,
+            vx: Math.cos(angle) * force,
+            vy: Math.sin(angle) * force - 2,
+            life: 1,
+            color: ['#e94560', '#f39c12', '#e74c3c', '#f1c40f'][Math.floor(Math.random() * 4)],
+            size: 2 + Math.random() * 4,
+          });
+        }
+
+        // 保存最高分
+        if (score > highScore) {
+          highScore = score;
+          localStorage.setItem('runnerHighScore', highScore);
+          highScoreEl.textContent = highScore;
+        }
+      }
+
+      function updateScoreDisplay() {
+        scoreEl.textContent = score;
+        if (score > highScore) {
+          highScoreEl.textContent = score;
+        }
+      }
+
+      // ── 渲染游戏画面 ──
+      function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 背景天空 - 昼夜渐变
+        const skyTop = lerpColor('#1a1a3e', '#87CEEB', dayTime);
+        const skyBot = lerpColor('#2d1b69', '#E0F0FF', dayTime);
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+        skyGrad.addColorStop(0, skyTop);
+        skyGrad.addColorStop(1, skyBot);
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, canvas.width, GROUND_Y);
+
+        // 太阳/月亮
+        const celestialX = canvas.width * 0.75;
+        const celestialY = 50 + Math.sin(dayTime * Math.PI) * 80;
+        const celestialAlpha = Math.sin(dayTime * Math.PI);
+
+        // 太阳
+        ctx.beginPath();
+        ctx.arc(celestialX, celestialY, 28, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(253, 203, 110, ${celestialAlpha})`;
+        ctx.fill();
+
+        // 太阳光晕
+        const glowGrad = ctx.createRadialGradient(celestialX, celestialY, 20, celestialX, celestialY, 60);
+        glowGrad.addColorStop(0, `rgba(253, 203, 110, ${celestialAlpha * 0.4})`);
+        glowGrad.addColorStop(1, `rgba(253, 203, 110, 0)`);
+        ctx.fillStyle = glowGrad;
+        ctx.beginPath();
+        ctx.arc(celestialX, celestialY, 60, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 月亮
+        ctx.beginPath();
+        ctx.arc(celestialX, celestialY, 22, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(236, 240, 241, ${1 - celestialAlpha})`;
+        ctx.fill();
+
+        // 星星（夜晚时可见）
+        const starAlpha = 1 - celestialAlpha;
+        ctx.fillStyle = `rgba(255, 255, 255, ${starAlpha})`;
+        const starPositions = [
+          [100, 30], [200, 55], [320, 20], [450, 45], [520, 15],
+          [600, 60], [680, 25], [750, 50], [150, 70], [380, 65],
+          [500, 75], [650, 40], [280, 15], [70, 55], [720, 70],
+        ];
+        for (const [sx, sy] of starPositions) {
+          const twinkle = 0.3 + 0.7 * Math.abs(Math.sin(frame * 0.03 + sx));
+          ctx.globalAlpha = starAlpha * twinkle;
+          drawStar(sx, sy, 3);
+        }
+        ctx.globalAlpha = 1;
+
+        // 远山
+        ctx.fillStyle = lerpColor('#1a1a3e', '#a8d8ea', dayTime);
+        ctx.beginPath();
+        ctx.moveTo(0, GROUND_Y);
+        for (let x = 0; x <= canvas.width; x += 50) {
+          ctx.lineTo(x, GROUND_Y - 10 - Math.sin(x * 0.008 + frame * 0.002) * 25 - Math.sin(x * 0.02) * 15);
+        }
+        ctx.lineTo(canvas.width, GROUND_Y);
+        ctx.closePath();
+        ctx.fill();
+
+        // 近山
+        ctx.fillStyle = lerpColor('#2d1b69', '#7ec8e3', dayTime);
+        ctx.beginPath();
+        ctx.moveTo(0, GROUND_Y);
+        for (let x = 0; x <= canvas.width; x += 30) {
+          ctx.lineTo(x, GROUND_Y - 5 - Math.sin(x * 0.01 + frame * 0.004) * 20 - Math.sin(x * 0.03) * 10);
+        }
+        ctx.lineTo(canvas.width, GROUND_Y);
+        ctx.closePath();
+        ctx.fill();
+
+        // 云朵
+        for (const cloud of clouds) {
+          drawCloud(cloud.x, cloud.y, cloud.width, cloud.height, dayTime);
+        }
+
+        // 地面
+        ctx.fillStyle = lerpColor('#2c1810', '#c8a96e', dayTime);
+        ctx.fillRect(0, GROUND_Y, canvas.width, canvas.height - GROUND_Y);
+
+        // 地面纹理（滚动）
+        ctx.strokeStyle = lerpColor('#3d2b1f', '#a08050', dayTime);
+        ctx.lineWidth = 2;
+        for (let x = -groundOffset; x < canvas.width; x += 40) {
+          ctx.beginPath();
+          ctx.moveTo(x, GROUND_Y + 5);
+          ctx.lineTo(x + 15, GROUND_Y + 5);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x + 20, GROUND_Y + 15);
+          ctx.lineTo(x + 35, GROUND_Y + 15);
+          ctx.stroke();
+        }
+
+        // 地面线
+        ctx.strokeStyle = lerpColor('#5a3d2b', '#8B7355', dayTime);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, GROUND_Y);
+        ctx.lineTo(canvas.width, GROUND_Y);
+        ctx.stroke();
+
+        // 小草装饰
+        ctx.fillStyle = lerpColor('#1a5c2a', '#4caf50', dayTime);
+        const grassOff = Math.floor(groundOffset / 40) * 40;
+        for (let x = -grassOff + 12; x < canvas.width; x += 40) {
+          ctx.beginPath();
+          ctx.moveTo(x, GROUND_Y);
+          ctx.lineTo(x - 4, GROUND_Y - 8);
+          ctx.lineTo(x + 4, GROUND_Y - 6);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // 障碍物
+        for (const obs of obstacles) {
+          if (obs.name === 'bird') {
+            drawBird(obs);
+          } else {
+            drawObstacle(obs, dayTime);
+          }
+        }
+
+        // 玩家
+        drawPlayer();
+
+        // 粒子效果
+        for (const particle of particles) {
+          ctx.globalAlpha = particle.life;
+          ctx.fillStyle = particle.color;
+          ctx.beginPath();
+          ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // 游戏结束遮罩
+        if (gameState === 'over') {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+          ctx.font = 'bold 36px "Courier New", monospace';
+          ctx.fillStyle = '#e94560';
+          ctx.textAlign = 'center';
+          ctx.fillText('游 戏 结 束', canvas.width / 2, canvas.height / 2 - 10);
+          ctx.font = '16px "Microsoft YaHei", sans-serif';
+          ctx.fillStyle = '#ecf0f1';
+          ctx.fillText('点击屏幕或按 R 重新开始', canvas.width / 2, canvas.height / 2 + 30);
+          ctx.textAlign = 'start';
+        }
+
+        // 等待开始
+        if (gameState === 'waiting') {
+          ctx.font = 'bold 28px "Courier New", monospace';
+          ctx.fillStyle = '#2c3e50';
+          ctx.textAlign = 'center';
+          ctx.fillText('🏃 极 速 奔 跑 者', canvas.width / 2, canvas.height / 2 - 30);
+          ctx.font = '15px "Microsoft YaHei", sans-serif';
+          ctx.fillText('按空格键或点击屏幕开始', canvas.width / 2, canvas.height / 2 + 10);
+          ctx.textAlign = 'start';
+        }
+
+        // 暂停
+        if (gameState === 'paused') {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.font = 'bold 32px "Courier New", monospace';
+          ctx.fillStyle = '#f39c12';
+          ctx.textAlign = 'center';
+          ctx.fillText('⏸️ 已 暂 停', canvas.width / 2, canvas.height / 2);
+          ctx.textAlign = 'start';
+        }
+      }
+
+      function drawPlayer() {
+        const { x, y, width, height, runFrame, isJumping } = player;
+
+        ctx.save();
+        ctx.translate(x + width / 2, y);
+
+        // 身体阴影
+        ctx.fillStyle = 'rgba(0,0,0,0.2)';
+        ctx.beginPath();
+        ctx.ellipse(0, 4, width / 2 - 2, 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 腿 - 跑步动画
+        const legSwing = isJumping ? -0.3 : Math.sin(runFrame * Math.PI / 2) * 0.4;
+        ctx.strokeStyle = '#2c3e50';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+
+        // 左腿
+        ctx.beginPath();
+        ctx.moveTo(-6, -12);
+        ctx.lineTo(-6 + Math.sin(legSwing) * 8, -2 - Math.cos(legSwing) * 6);
+        ctx.lineTo(-6 + Math.sin(legSwing) * 12, 4);
+        ctx.stroke();
+
+        // 右腿
+        ctx.beginPath();
+        ctx.moveTo(6, -12);
+        ctx.lineTo(6 + Math.sin(-legSwing) * 8, -2 - Math.cos(-legSwing) * 6);
+        ctx.lineTo(6 + Math.sin(-legSwing) * 12, 4);
+        ctx.stroke();
+
+        // 鞋子
+        ctx.fillStyle = '#e94560';
+        ctx.fillRect(-6 + Math.sin(legSwing) * 12 - 4, 2, 8, 5);
+        ctx.fillRect(6 + Math.sin(-legSwing) * 12 - 4, 2, 8, 5);
+
+        // 身体
+        const bodyGrad = ctx.createLinearGradient(0, -height * 0.6, 0, -12);
+        bodyGrad.addColorStop(0, '#3498db');
+        bodyGrad.addColorStop(1, '#2980b9');
+        ctx.fillStyle = bodyGrad;
+        ctx.beginPath();
+        ctx.roundRect(-10, -height * 0.6, 20, height * 0.6 - 12, 6);
+        ctx.fill();
+
+        // 身体条纹
+        ctx.fillStyle = '#ecf0f1';
+        ctx.fillRect(-8, -height * 0.5, 5, 8);
+        ctx.fillRect(2, -height * 0.45, 6, 6);
+
+        // 头
+        ctx.fillStyle = '#fdcb6e';
+        ctx.beginPath();
+        ctx.arc(0, -height * 0.6 - 7, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 眼睛
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(4, -height * 0.6 - 10, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2c3e50';
+        ctx.beginPath();
+        ctx.arc(5, -height * 0.6 - 10, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 帽子
+        ctx.fillStyle = '#e94560';
+        ctx.beginPath();
+        ctx.ellipse(0, -height * 0.6 - 15, 13, 6, 0, Math.PI, 0);
+        ctx.fill();
+        ctx.fillRect(-12, -height * 0.6 - 20, 24, 7);
+        ctx.fillStyle = '#c0392b';
+        ctx.fillRect(-12, -height * 0.6 - 19, 24, 2);
+
+        // 如果跳跃，画一点运动轨迹
+        if (isJumping && player.vy < 0) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.moveTo(0, 10);
+          ctx.lineTo(0, 30);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        ctx.restore();
+      }
+
+      function drawObstacle(obs, dayTime) {
+        const { x, y, width, height, color, name } = obs;
+
+        ctx.save();
+        ctx.translate(x + width / 2, y);
+
+        if (name.includes('cactus')) {
+          // 仙人掌身体
+          const cactusGrad = ctx.createLinearGradient(0, -height, 0, 0);
+          cactusGrad.addColorStop(0, '#27ae60');
+          cactusGrad.addColorStop(1, color);
+          ctx.fillStyle = cactusGrad;
+          ctx.beginPath();
+          ctx.roundRect(-width / 2 + 2, -height, width - 4, height, 6);
+          ctx.fill();
+
+          // 刺
+          ctx.fillStyle = '#1e8449';
+          const spinePositions = [
+            [-width / 2 + 1, -height * 0.7],
+            [width / 2 - 1, -height * 0.5],
+            [-width / 2 + 1, -height * 0.3],
+            [width / 2 - 1, -height * 0.8],
+          ];
+          for (const [sx, sy] of spinePositions) {
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx + (sx > 0 ? 5 : -5), sy - 3);
+            ctx.strokeStyle = '#1e8449';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+
+          // 如果高仙人掌，画分支
+          if (name === 'cactus_tall') {
+            ctx.fillStyle = '#27ae60';
+            // 左分支
+            ctx.beginPath();
+            ctx.roundRect(-4, -height * 0.65, 8, 14, 4);
+            ctx.fill();
+            ctx.fillRect(-10, -height * 0.55, 8, 8);
+            // 右分支
+            ctx.beginPath();
+            ctx.roundRect(-4, -height * 0.35, 8, 12, 4);
+            ctx.fill();
+            ctx.fillRect(2, -height * 0.28, 8, 8);
+          }
+        } else {
+          // 岩石
+          const rockGrad = ctx.createLinearGradient(0, -height, 0, 0);
+          rockGrad.addColorStop(0, '#bdc3c7');
+          rockGrad.addColorStop(1, color);
+          ctx.fillStyle = rockGrad;
+          ctx.beginPath();
+          ctx.moveTo(-width / 2, 0);
+          ctx.lineTo(-width / 2 + 4, -height);
+          ctx.lineTo(-2, -height - 4);
+          ctx.lineTo(width / 2 - 2, -height + 2);
+          ctx.lineTo(width / 2, -4);
+          ctx.lineTo(2, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#95a5a6';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      function drawBird(obs) {
+        const { x, y, width, height, color } = obs;
+        const wingAngle = Math.sin(frame * 0.15) * 0.6;
+
+        ctx.save();
+        ctx.translate(x + width / 2, y - height / 2);
+
+        // 鸟身体
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, width * 0.35, height * 0.3, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 翅膀
+        ctx.fillStyle = '#c0392b';
+        ctx.beginPath();
+        ctx.ellipse(-6, -4 * wingAngle, 10, 6, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(6, -4 * -wingAngle, 10, 6, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 喙
+        ctx.fillStyle = '#f39c12';
+        ctx.beginPath();
+        ctx.moveTo(width * 0.3, -1);
+        ctx.lineTo(width * 0.55, 0);
+        ctx.lineTo(width * 0.3, 3);
+        ctx.closePath();
+        ctx.fill();
+
+        // 眼睛
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(width * 0.15, -3, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(width * 0.18, -3, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      function drawCloud(x, y, w, h, dayTime) {
+        ctx.fillStyle = lerpColor('rgba(255,255,255,0.15)', 'rgba(255,255,255,0.8)', dayTime);
+        ctx.beginPath();
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        ctx.arc(cx - w * 0.2, cy, h * 0.5, 0, Math.PI * 2);
+        ctx.arc(cx + w * 0.15, cy - h * 0.1, h * 0.55, 0, Math.PI * 2);
+        ctx.arc(cx + w * 0.35, cy + h * 0.05, h * 0.4, 0, Math.PI * 2);
+        ctx.arc(cx, cy + h * 0.1, h * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawStar(x, y, size) {
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const angle = (i * Math.PI * 2) / 5 - Math.PI / 2;
+          const outerX = x + Math.cos(angle) * size;
+          const outerY = y + Math.sin(angle) * size;
+          if (i === 0) ctx.moveTo(outerX, outerY);
+          else ctx.lineTo(outerX, outerY);
+
+          const innerAngle = angle + Math.PI / 5;
+          const innerX = x + Math.cos(innerAngle) * (size * 0.4);
+          const innerY = y + Math.sin(innerAngle) * (size * 0.4);
+          ctx.lineTo(innerX, innerY);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function lerpColor(c1, c2, t) {
+        // 简单的颜色插值，仅支持 rgba 格式或 hex
+        const parse = (c) => {
+          if (c.startsWith('rgba')) {
+            const parts = c.match(/[\d.]+/g).map(Number);
+            return { r: parts[0], g: parts[1], b: parts[2], a: parts[3] };
+          }
+          if (c.startsWith('#')) {
+            const hex = c.slice(1);
+            return {
+              r: parseInt(hex.slice(0, 2), 16),
+              g: parseInt(hex.slice(2, 4), 16),
+              b: parseInt(hex.slice(4, 6), 16),
+              a: 1,
+            };
+          }
+          return { r: 0, g: 0, b: 0, a: 1 };
+        };
+
+        const a = parse(c1);
+        const b = parse(c2);
+        const r = Math.round(a.r + (b.r - a.r) * t);
+        const g = Math.round(a.g + (b.g - a.g) * t);
+        const bl = Math.round(a.b + (b.b - a.b) * t);
+        const alpha = a.a + (b.a - a.a) * t;
+
+        return `rgba(${r}, ${g}, ${bl}, ${alpha})`;
+      }
+
+      // ── 游戏循环 ──
+      function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+      }
+
+      // ── 事件处理 ──
+      function jump() {
+        if (gameState === 'waiting') {
+          startGame();
+          return;
+        }
+        if (gameState === 'over') {
+          restartGame();
+          return;
+        }
+        if (gameState === 'paused') {
+          return;
+        }
+        if (!player.isJumping) {
+          player.vy = -11;
+          player.isJumping = true;
+          sfxJump();
+        }
+      }
+
+      function startGame() {
+        gameState = 'playing';
+        score = 0;
+        updateScoreDisplay();
+        hintEl.textContent = '🏃 奔跑中...';
+        hintEl.style.color = '#7f8fa6';
+        // 初始生成几个障碍物
+        spawnObstacle();
+      }
+
+      function restartGame() {
+        initGame();
+        gameState = 'playing';
+        score = 0;
+        updateScoreDisplay();
+        hintEl.textContent = '🏃 奔跑中...';
+        hintEl.style.color = '#7f8fa6';
+        spawnObstacle();
+      }
+
+      function togglePause() {
+        if (gameState === 'playing') {
+          gameState = 'paused';
+          hintEl.textContent = '⏸️ 已暂停 - 按 P 继续';
+          hintEl.style.color = '#f39c12';
+        } else if (gameState === 'paused') {
+          gameState = 'playing';
+          hintEl.textContent = '🏃 奔跑中...';
+          hintEl.style.color = '#7f8fa6';
+        }
+      }
+
+      document.addEventListener('keydown', (e) => {
+        if (e.code === 'Space' || e.code === 'ArrowUp') {
+          e.preventDefault();
+          jump();
+        } else if (e.code === 'KeyR') {
+          e.preventDefault();
+          if (gameState === 'over') restartGame();
+        } else if (e.code === 'KeyP') {
+          e.preventDefault();
+          togglePause();
+        }
+      });
+
+      canvas.addEventListener('click', () => {
+        jump();
+      });
+
+      // 触摸支持
+      canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        jump();
+      });
+
+      // ── 初始化 & 启动 ──
+      function boot() {
+        initGame();
+        highScoreEl.textContent = highScore;
+        gameLoop();
+      }
+
+      // 确保 gameLoop 在 audio context 被激活后运行
+      document.addEventListener('click', () => {
+        try { getAudioContext().resume(); } catch (e) { /* 忽略 */ }
+      }, { once: true });
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
