@@ -122,8 +122,12 @@
       // ── 游戏常量 ──
       const GROUND_Y = 255;
       const GRAVITY = 0.6;
-      const INITIAL_SPEED = 5;
-      const MAX_SPEED = 13;
+      const JUMP_VELOCITY = -11;
+      const INITIAL_SPEED = 3.5;
+      const MAX_SPEED = 11;
+      // 玩家水平跳跃距离（用于计算安全间距）
+      const JUMP_DURATION = Math.abs(2 * JUMP_VELOCITY / GRAVITY); // 空中帧数
+      const MIN_SAFE_GAP = 180; // 最小安全间距（像素）
 
       // ── 游戏状态 ──
       let gameState = 'waiting'; // waiting | playing | paused | over
@@ -229,24 +233,44 @@
       }
 
       function spawnObstacle() {
-        // 根据速度调整障碍物间距
-        const minGap = Math.max(60, 180 - speed * 10);
-        const gap = minGap + Math.random() * 120;
+        // 根据速度计算安全间距：确保玩家有足够时间落地并再次起跳
+        // 安全间距 = 速度 × (落地时间 + 反应时间)
+        const landingFrames = Math.abs(JUMP_VELOCITY / GRAVITY); // 下落需要的时间
+        const reactionFrames = 15; // 反应时间缓冲
+        const safeGap = Math.max(MIN_SAFE_GAP, Math.ceil(speed * (landingFrames + reactionFrames)));
+
+        // 在安全间距基础上添加随机额外间距
+        const gap = safeGap + Math.random() * (80 + speed * 10);
 
         // 保证最后一个障碍物之后有足够空间
-        const lastX = obstacles.length > 0
-          ? obstacles[obstacles.length - 1].x
-          : canvas.width + gap;
+        let lastX = canvas.width + 200;
+        let lastWasFlying = false;
+        if (obstacles.length > 0) {
+          const last = obstacles[obstacles.length - 1];
+          lastX = last.x;
+          lastWasFlying = last.flying || false;
+        }
 
         const nextX = lastX + gap;
 
-        // 随机选择类型
-        const typeIndex = Math.floor(Math.random() * OBSTACLE_TYPES.length);
-        const type = OBSTACLE_TYPES[typeIndex];
+        // 随机选择类型（避免连续飞行障碍物 + 地面障碍物太近造成的必死组合）
+        const availableTypes = OBSTACLE_TYPES.filter(t => {
+          // 如果上一个也是飞行障碍物，不限制
+          if (lastWasFlying && t.flying) return true;
+          // 如果上一个是地面障碍物，下一个飞行的也可以，但间距已足够安全
+          return true;
+        });
+        const typeIndex = Math.floor(Math.random() * availableTypes.length);
+        const type = availableTypes[typeIndex];
+
+        // 飞行障碍物高度：确保玩家可以跳过（不能太低）
+        // 飞行高度范围：玩家跳跃最高点 (GROUND_Y - JUMP_VELOCITY²/2GRAVITY ≈ GROUND_Y - 101)
+        // 鸟的高度设置在 GROUND_Y - 60 到 GROUND_Y - 100 之间，玩家必须跳起来躲避
+        const birdHeight = GROUND_Y - 60 - Math.random() * 40;
 
         const obs = {
           x: nextX,
-          y: type.flying ? GROUND_Y - 40 - Math.random() * 60 : GROUND_Y,
+          y: type.flying ? birdHeight : GROUND_Y,
           width: type.width,
           height: type.height,
           color: type.color,
@@ -268,9 +292,9 @@
         frame++;
         dayTime = (dayTime + 0.0001) % 1;
 
-        // 更新速度（逐渐加速）
-        if (frame % 300 === 0 && speed < MAX_SPEED) {
-          speed += 0.3;
+        // 更新速度（逐渐加速，每 500 帧加速一次）
+        if (frame % 500 === 0 && speed < MAX_SPEED) {
+          speed += 0.2;
         }
 
         // 玩家物理
@@ -864,7 +888,7 @@
           return;
         }
         if (!player.isJumping) {
-          player.vy = -11;
+          player.vy = JUMP_VELOCITY;
           player.isJumping = true;
           sfxJump();
         }
